@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { saveLocalMedia } from '../server/providers/local-media-save.ts';
+import { LocalMediaSaveError, saveLocalMedia } from '../server/providers/local-media-save.ts';
 import { makeValidPng } from './fixtures/media.ts';
 
 function batch(id: number) {
@@ -13,9 +13,8 @@ function batch(id: number) {
   return { modelId: 'local', providerId: 'local', outputs };
 }
 
-// Hold the directory until both outputs have taken their initial snapshots.
-// Only the replacement inodes are shared with the competing batch.
-async function queuedSave(t: TestContext, dir: string, save: () => Promise<unknown>, paths: string[]) {
+// Hold the directory until every output has taken its initial snapshot.
+async function queuedSave(t: TestContext, dir: string, save: () => Promise<unknown>, change: () => Promise<void>, count = 2) {
   const blocker = join(dir, 'block.png');
   const stat = fs.stat;
   let queued: Promise<unknown> | undefined;
@@ -24,7 +23,7 @@ async function queuedSave(t: TestContext, dir: string, save: () => Promise<unkno
     let snapshots = 0;
     const observe = t.mock.method(fs, 'stat', async (path: string) => {
       const info = await stat(path);
-      if (path === dir && ++snapshots === 2) setImmediate(ready.resolve);
+      if (path === dir && ++snapshots === count) setImmediate(ready.resolve);
       return info;
     });
     syncBuiltinESMExports();
@@ -36,10 +35,7 @@ async function queuedSave(t: TestContext, dir: string, save: () => Promise<unkno
       stage.mock.restore();
       syncBuiltinESMExports();
     }
-    for (const file of paths) {
-      await rm(file);
-      await link(join(dir, 'alias', basename(file)), file);
-    }
+    await change();
     return mkdtemp(prefix);
   });
   syncBuiltinESMExports();
@@ -132,7 +128,12 @@ for (const [kind, scenario] of [
     for (let i = 0; i < (rollback || queued || kind === 'directory aliases' ? 1 : 10); i++) {
       competitor = undefined;
       const start = () => saveLocalMedia(a, first);
-      const save = queued ? queuedSave(t, dir, start, rollback ? [first] : [first, second]) : start();
+      const save = queued ? queuedSave(t, dir, start, async () => {
+        for (const file of rollback ? [first] : [first, second]) {
+          await rm(file);
+          await link(join(alias, basename(file)), file);
+        }
+      }) : start();
       if (rollback) await assert.rejects(save, { code: 'EIO' });
       else await save;
       assert.ok(competitor);
@@ -140,5 +141,47 @@ for (const [kind, scenario] of [
       assert.deepEqual(await readFile(first), b.outputs[0].buffer);
       assert.deepEqual(await readFile(join(alias, 'take-2.png')), b.outputs[1].buffer);
     }
+  });
+}
+
+for (const kind of ['existing PNG', 'parent directory', 'second PNG']) {
+  test(`queued save rejects a redirected symlink for the ${kind}`, async t => {
+    const dir = await realpath(await mkdtemp(join(tmpdir(), 'media redirect-')));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const other = join(dir, 'other');
+    await fs.mkdir(other);
+    const parent = kind === 'parent directory';
+    const second = kind === 'second PNG';
+    const linkPath = join(dir, parent ? 'alias' : second ? 'take-2.png' : 'take.png');
+    const target = join(parent ? linkPath : dir, 'take.png');
+    const original = join(dir, parent ? 'take.png' : 'original.png');
+    const redirected = join(other, parent ? 'take.png' : 'other.png');
+    await writeFile(original, makeValidPng(1));
+    await writeFile(redirected, makeValidPng(2));
+    if (second) await writeFile(target, makeValidPng(3));
+    const type = parent ? 'junction' : 'file';
+    await fs.symlink(parent ? dir : original, linkPath, type);
+    const result = batch(4);
+    if (!second) result.outputs.pop();
+    let cleaned = false;
+    const start = () => saveLocalMedia(result, target, async () => { cleaned = true; });
+    const save = queuedSave(t, dir, start, async () => {
+      await fs.unlink(linkPath);
+      await fs.symlink(parent ? other : redirected, linkPath, type);
+    }, result.outputs.length);
+    let failure: LocalMediaSaveError | undefined;
+    await assert.rejects(save, error => {
+      if (!(error instanceof LocalMediaSaveError)) return false;
+      failure = error;
+      return true;
+    });
+    assert.equal(cleaned, false);
+    assert.deepEqual(await readFile(original), makeValidPng(1));
+    assert.deepEqual(await readFile(redirected), makeValidPng(2));
+    if (second) assert.deepEqual(await readFile(target), makeValidPng(3));
+    assert.ok(failure);
+    await failure.retrySave();
+    assert.equal(cleaned, true);
+    assert.deepEqual(await readFile(redirected), result.outputs.at(-1)!.buffer);
   });
 }

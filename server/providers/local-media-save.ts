@@ -333,9 +333,10 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
       return { keys, destinations };
     }
 
-    let batch = await resolveBatch();
+    const initial = await resolveBatch();
+    let nextKeys = initial.keys;
     for (let attempt = 1; ; attempt++) {
-      const { keys, destinations } = batch;
+      const keys = nextKeys;
       // Join every queue together. Never wait for a new key while holding
       // the old set: another batch may already be waiting for us.
       const previous = Array.from(keys, key => writes.get(key));
@@ -343,10 +344,13 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
       for (const key of keys) writes.set(key, gate.promise);
       try {
         await Promise.all(previous);
-        batch = await resolveBatch();
-        if (keys.size === batch.keys.size && [...keys].every(key => batch.keys.has(key)) &&
-            destinations.every((file, i) => file.target === batch.destinations[i].target)) {
-          await publish(batch.destinations, keys);
+        const refreshed = await resolveBatch();
+        if (initial.destinations.some((file, i) => file.target !== refreshed.destinations[i].target)) {
+          throw new Error('The file destination changed during the save.');
+        }
+        nextKeys = refreshed.keys;
+        if (keys.size === nextKeys.size && [...keys].every(key => nextKeys.has(key))) {
+          await publish(initial.destinations, keys);
           break;
         }
         if (attempt >= 8) throw Object.assign(new Error('Media destinations kept changing.'), { code: 'EAGAIN' });
