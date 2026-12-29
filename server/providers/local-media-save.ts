@@ -56,7 +56,7 @@ function filename(file: string) {
   return name;
 }
 
-async function resolveTarget(savedPath: string) {
+async function resolveTarget(savedPath: string, keys?: Set<string>) {
   // Let the filesystem traverse links before '..'. Normalizing first can select
   // an entirely different directory or silently drop a trailing separator.
   const links = new Set<string>();
@@ -64,7 +64,12 @@ async function resolveTarget(savedPath: string) {
   for (;;) {
     const dir = await realpath(path.dirname(current));
     const file = path.join(dir, filename(current));
-    if (!(await existing(file))?.isSymbolicLink()) return file;
+    const stat = await existing(file);
+    if (!stat?.isSymbolicLink()) {
+      keys?.add(dir);
+      if (stat?.isFile() && stat.nlink > 1) keys?.add(`inode:${stat.dev}:${stat.ino}`);
+      return file;
+    }
     if (links.has(file) || links.size >= 40) {
       throw Object.assign(new Error('Too many symbolic links in the destination.'), { code: 'ELOOP' });
     }
@@ -307,23 +312,23 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
     const first = outputs[0].savedPath;
     filename(first);
     await mkdir(path.dirname(first), { recursive: true });
+    const keys = new Set<string>();
     const destinations = await Promise.all(outputs.map(async ({ buffer, savedPath }) =>
-      ({ buffer, savedPath, target: await resolveTarget(savedPath) })));
+      ({ buffer, savedPath, target: await resolveTarget(savedPath, keys) })));
     if (new Set(destinations.map(file => file.target)).size !== destinations.length) {
       throw new Error('Multiple outputs resolve to the same file.');
     }
-    // A linked file may live on another volume. Reserve all directories before
-    // waiting, so overlapping batches cannot deadlock or interleave.
-    const dirs = new Set(destinations.map(file => path.dirname(file.target)));
-    const previous = Array.from(dirs, dir => writes.get(dir));
+    // Reserve all directories and shared inodes before waiting. Even batches
+    // visiting the same hard links in opposite orders cannot deadlock.
+    const previous = Array.from(keys, key => writes.get(key));
     const gate = Promise.withResolvers<void>();
-    for (const dir of dirs) writes.set(dir, gate.promise);
+    for (const key of keys) writes.set(key, gate.promise);
     try {
       await Promise.all(previous);
       await publish(destinations);
     } finally {
       gate.resolve();
-      for (const dir of dirs) if (writes.get(dir) === gate.promise) writes.delete(dir);
+      for (const key of keys) if (writes.get(key) === gate.promise) writes.delete(key);
     }
     await cleanup?.();
     return { ...result, outputs };
