@@ -670,7 +670,7 @@ export async function setupMcpHost(options: SetupMcpHostOptions): Promise<SetupM
 
 async function setupMcpHostUnlocked(
   options: SetupMcpHostOptions,
-  internalOpts: { expectedEntry?: string; adopt?: boolean; sync?: boolean; auto?: boolean; repair?: boolean; sharedSkills?: boolean; skipConflicts?: Set<string> } = {},
+  internalOpts: { expectedEntry?: string; adopt?: boolean; explicitEndpoint?: boolean; sync?: boolean; auto?: boolean; repair?: boolean; sharedSkills?: boolean; skipConflicts?: Set<string> } = {},
 ): Promise<SetupMcpHostResult> {
   const env = options.env ?? process.env;
   const host = normalizeMcpHost(options.host);
@@ -744,7 +744,7 @@ async function setupMcpHostUnlocked(
   if (transportMode === 'http') {
     const chosen = !!options.endpoint?.trim() && endpoint !== options.session?.endpoint;
     record.desktopEndpoint = chosen ? 'custom' : sessionProfile(options.session, env);
-    if (chosen && !internalOpts.adopt) record.chosenEndpoint = true;
+    if (chosen && (!internalOpts.adopt || internalOpts.explicitEndpoint)) record.chosenEndpoint = true;
   }
   let configFile: string | undefined;
   if (!options.launcherOnly && isSupportedMcpHost(host)) {
@@ -1503,7 +1503,11 @@ async function syncInstalledMcpHostsUnlocked(options: SyncOptions): Promise<Sync
       const session = options.session;
       if (!session || !existing.present) continue;
       const profile = sessionProfile(session, env);
-      if (record.desktopEndpoint ? record.desktopEndpoint !== profile : profile !== 'stable') continue;
+      const autoAdoptedCustom = record.desktopEndpoint === 'custom' && !record.chosenEndpoint;
+      if (record.chosenEndpoint) continue;
+      if (record.desktopEndpoint && !autoAdoptedCustom
+        ? record.desktopEndpoint !== profile
+        : profile !== 'stable') continue;
       if (!record.entryHash && !stockHttp(host, existing.raw, record.endpoint ?? defaultHttpEndpoint)) {
         failedHosts.push(host);
         continue;
@@ -1730,6 +1734,7 @@ export interface BootstrapMcpHostsOptions {
   home?: string;
   projectsDir?: string;
   endpoint?: string;
+  explicitEndpoint?: boolean;
   appVersion?: string;
   installSkills?: boolean;
   dryRun?: boolean;
@@ -1960,7 +1965,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
 
     const hostTransport: 'stdio' | 'http' =
       existing.present && existing.transport === 'http' ? 'http' : 'stdio';
-    const hostEndpoint = options.session ? endpoint : legacy ? undefined :
+    const hostEndpoint = options.session || options.explicitEndpoint ? endpoint : legacy ? undefined :
       hostTransport === 'http' && existing.url ? existing.url.replace(/\/+$/, '') : endpoint;
     const skillsDirectory = installSkills
       ? path.resolve(defaultHostSkillsDir(host, env))
@@ -1971,7 +1976,7 @@ async function bootstrapDetectedMcpHostsUnlocked(
       const result = await setupMcpHostUnlocked({
         host, transport: hostTransport, session: options.session, endpoint: hostEndpoint, repoRoot, home, projectsDir, configFile,
         skillsDirectory, installSkills, dryRun, nodeBinary: options.nodeBinary, appVersion, platform, execPath, env,
-      }, { adopt: true, auto: !existing.present, expectedEntry: fingerprint(existing.present ? existing.raw : undefined),
+      }, { adopt: true, explicitEndpoint: Boolean(options.explicitEndpoint), auto: !existing.present, expectedEntry: fingerprint(existing.present ? existing.raw : undefined),
         sharedSkills, skipConflicts: skippedSkills });
       if (skillsDirectory) installedDirs.add(skillDirectoryKey(skillsDirectory));
       connectedHosts.push(host);

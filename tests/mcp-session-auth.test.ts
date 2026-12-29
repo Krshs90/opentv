@@ -288,14 +288,50 @@ test('an entry that Studio adopts by itself is no chosen endpoint', async t => {
   t.after(() => rm(root, { recursive: true, force: true }));
   const env = { HOME: root, USERPROFILE: root };
   const old = 'http://127.0.0.1:44621/mcp';
+  const cursorConfig = path.join(root, '.cursor', 'mcp.json');
   await mkdir(path.join(root, '.cursor'));
-  await writeFile(path.join(root, '.cursor', 'mcp.json'), JSON.stringify({ mcpServers: { opentv: { url: old } } }));
+  await writeFile(cursorConfig, JSON.stringify({ mcpServers: { opentv: { url: old } } }));
   const options = { home: path.join(root, 'home'), projectsDir: root, env };
   const adopted = await bootstrapDetectedMcpHosts({ ...options, endpoint: old, installSkills: false });
   assert.ok(adopted.connectedHosts.includes('cursor'), JSON.stringify(adopted));
   const clients = getClientConfigs('http://127.0.0.1:45631', process.cwd(), [], undefined, await inspectMcpHostStatuses(options)).clients;
   const cursor = clients.find(client => client.hostId === 'cursor')!;
   assert.equal(JSON.parse(cursor.httpConfigText).mcpServers.opentv.url, 'http://127.0.0.1:45631/mcp');
+  const session = { endpoint: 'http://127.0.0.1:45631/mcp', token: 'adopt-sync-token' };
+  const synced = await syncInstalledMcpHosts({ ...options, session });
+  assert.deepEqual(synced.updatedHosts, ['cursor']);
+  const saved = JSON.parse(await readFile(cursorConfig, 'utf8')).mcpServers.opentv;
+  assert.equal(saved.url, session.endpoint);
+  assert.equal(saved.headers.Authorization, 'Bearer ' + session.token);
+});
+
+test('an explicitly chosen endpoint survives adoption and Studio port changes', async t => {
+  const root = await mkdtemp(path.join(tmpdir(), 'studio-adopt-explicit-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const env = { HOME: root, USERPROFILE: root };
+  const custom = 'http://127.0.0.1:44721/mcp';
+  const cursorConfig = path.join(root, '.cursor', 'mcp.json');
+  await mkdir(path.join(root, '.cursor'));
+  await writeFile(cursorConfig, JSON.stringify({ mcpServers: { opentv: { url: custom } } }));
+  const options = { home: path.join(root, 'home'), projectsDir: root, env };
+  const adopted = await bootstrapDetectedMcpHosts({
+    ...options,
+    endpoint: custom,
+    explicitEndpoint: true,
+    installSkills: false,
+  });
+  assert.ok(adopted.connectedHosts.includes('cursor'), JSON.stringify(adopted));
+  const state = JSON.parse(await readFile(path.join(options.home, 'install-state.json'), 'utf8'));
+  assert.equal(state.hosts.cursor.chosenEndpoint, true);
+  const clients = getClientConfigs('http://127.0.0.1:45731', process.cwd(), [], undefined, await inspectMcpHostStatuses(options)).clients;
+  const cursor = clients.find(client => client.hostId === 'cursor')!;
+  assert.equal(JSON.parse(cursor.httpConfigText).mcpServers.opentv.url, custom);
+  const session = { endpoint: 'http://127.0.0.1:45731/mcp', token: 'explicit-sync-token' };
+  const synced = await syncInstalledMcpHosts({ ...options, session });
+  assert.deepEqual(synced.updatedHosts, []);
+  const saved = JSON.parse(await readFile(cursorConfig, 'utf8')).mcpServers.opentv;
+  assert.equal(saved.url, custom);
+  assert.equal(saved.headers, undefined);
 });
 
 test('custom handoffs explain how to connect when Studio cannot see the same setup', async t => {
