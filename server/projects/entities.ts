@@ -253,6 +253,10 @@ ${sourceText}
   const initialNodes = new Set(sheetCanvas?.nodes.map(n => n.id));
   const initialSheets = new Map(project.entities?.flatMap(e =>
     e.kind === 'character' && e.refNodeId && initialNodes.has(e.refNodeId) ? [[e.name.toLowerCase(), e.refNodeId]] : []));
+  // A failed project.json replacement can leave a sheet without its entity link.
+  // Include the original node ID so a copy cannot take the link on retry.
+  const sheetKey = (canvasId: string, nodeId: string, name: string) => createHash('sha256')
+    .update(JSON.stringify([project.id, canvasId, nodeId, name.toLowerCase()])).digest('hex');
   const names = sheetCanvas ? await store.creationNames(opts.locale) : undefined;
   const charImgBinding = sheetCanvas ? await providers
     .resolveNodeModelBinding?.({ nodeType: 'image', mode: 'text-to-image', aspectRatio: '16:9' })
@@ -288,7 +292,9 @@ ${sourceText}
     }
 
     const createdNodes: CanvasNode[] = [];
-    if (names && latest) {
+    let recovered = false;
+    if (names && latest && sheetCanvas) {
+      const linked = new Set(merged.map(e => e.refNodeId));
       const { views } = names;
       const sheetY = -220;
       const spacing = 320;
@@ -304,10 +310,21 @@ ${sourceText}
           char.refNodeId = sheet.id;
           continue;
         }
-        // Respect a deletion during model lookup. An explicit retry can rebuild the sheet.
-        if (initialSheet) {
-          if (char.refNodeId === initialSheet) delete char.refNodeId;
+        const matches = (n: CanvasNode) => n.type === 'image' && n.data.extractedCharacterKey &&
+          n.data.extractedCharacterKey === sheetKey(latest.id, n.id, char.name);
+        // A concurrent retry can link the original before a user deletes it.
+        // Check the initial canvas independently of the current project links.
+        const removed = initialSheet ?? sheetCanvas.nodes.find(n =>
+          matches(n) && !latest.nodes.some(current => current.id === n.id))?.id;
+        if (removed) {
+          if (char.refNodeId === removed) delete char.refNodeId;
           complete = false;
+          continue;
+        }
+        const saved = latest.nodes.find(n => !linked.has(n.id) && matches(n));
+        if (saved) {
+          char.refNodeId = saved.id;
+          recovered = true;
           continue;
         }
         const nodeId = `char-${randomUUID().slice(0, 6)}`;
@@ -324,6 +341,7 @@ ${sourceText}
             ...(charImgBinding?.providerId ? { providerId: charImgBinding.providerId } : {}),
             aspectRatio: '16:9',
             ...(charImgBinding?.reconciledParams ?? {}),
+            extractedCharacterKey: sheetKey(latest.id, nodeId, char.name),
             prompt: `Character turnaround reference sheet (front view, side profile, back view) on clean neutral studio background, ${char.visualPrompt}, ultra detailed, consistent design`,
           },
         };
@@ -332,7 +350,7 @@ ${sourceText}
         createdNodes.push(node);
       }
     }
-    return { entities: merged, createdNodes };
+    return { entities: merged, createdNodes, recovered };
   };
 
   let updatedProject: ProjectMetadata | undefined;
@@ -342,9 +360,11 @@ ${sourceText}
       opts.signal?.throwIfAborted();
       try {
         const saved = await store.mutateCanvas(project.id, sheetCanvas.id, async latest => {
-          const { entities, createdNodes } = reconcile(await store.getProject(project.id), latest);
+          const current = await store.getProject(project.id);
+          const { entities, createdNodes, recovered } = reconcile(current, latest);
+          const staleCount = recovered && current.canvases.find(c => c.id === latest.id)?.nodeCount !== latest.nodes.length;
           return {
-            patch: createdNodes.length ? { nodes: [...latest.nodes, ...createdNodes] } : null,
+            patch: createdNodes.length ? { nodes: [...latest.nodes, ...createdNodes] } : staleCount ? {} : null,
             entities,
             meta: createdNodes,
           };
