@@ -17,19 +17,20 @@ function sameMediaSelection(previous: CanvasNodeData, incoming: CanvasNodeData) 
 export function retainOrderState(incoming: CanvasNode, previous: CanvasNodeData, mediaBatches: boolean) {
   const { batchWarning, videoOrderCheck, status, errorMessage, errorCode } = previous;
   const { data } = incoming;
+  const isMedia = mediaBatches && (incoming.type === 'image' || incoming.type === 'video') &&
+    (status === 'completed' || status === 'error');
+  const history = previous.takeHistory;
+  const sent = data.takeHistory;
+  // Undoing a concurrent selection or edit can predate a delivery appended to takeHistory.
+  const truncated = Boolean(isMedia && history && sent && sent.length > 0 && history.length > sent.length &&
+    sent.every((take, index) => take.id === history[index].id));
   // A lookup in an older renderer can write running, error or completed for the same selection.
-  if (mediaBatches && (incoming.type === 'image' || incoming.type === 'video') &&
-      (status === 'completed' || status === 'error') && sameMediaSelection(previous, data)) {
-    const history = previous.takeHistory;
-    const sent = data.takeHistory;
-    // Undoing a concurrent edit can predate a delivery appended behind the selection.
-    const truncated = history && sent && history.length > sent.length &&
-      sent.every((take, index) => take.id === history[index].id);
+  if (isMedia && sameMediaSelection(previous, data)) {
     return { ...incoming, data: { ...data, status, errorMessage, errorCode, batchWarning, videoOrderCheck,
       ...(truncated && { takeHistory: history, activeTakeIndex: previous.activeTakeIndex }) } };
   }
-  if (data.batchWarning === batchWarning && data.videoOrderCheck === videoOrderCheck) return incoming;
-  return { ...incoming, data: { ...data, batchWarning, videoOrderCheck } };
+  if (!truncated && data.batchWarning === batchWarning && data.videoOrderCheck === videoOrderCheck) return incoming;
+  return { ...incoming, data: { ...data, batchWarning, videoOrderCheck, ...(truncated && { takeHistory: history }) } };
 }
 
 export function classifyNodeStatusPatch(extra: Partial<CanvasNodeData>) {
