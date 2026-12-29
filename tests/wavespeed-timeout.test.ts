@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import test from 'node:test';
-import { generateWithWaveSpeed } from '../server/providers/wavespeed.ts';
+import { generateWaveSpeedMedia } from '../server/providers/wavespeed.ts';
 
 function startHangingServer(mode: 'submit' | 'poll') {
   let requests = 0;
@@ -26,7 +26,7 @@ function startHangingServer(mode: 'submit' | 'poll') {
   });
 }
 
-test('generateWithWaveSpeed aborts promptly when caller signal fires during submit', async (t) => {
+test('generateWaveSpeedMedia aborts promptly when caller signal fires during submit', async (t) => {
   const server = await startHangingServer('submit');
   t.after(() => server.close());
   const controller = new AbortController();
@@ -34,7 +34,7 @@ test('generateWithWaveSpeed aborts promptly when caller signal fires during subm
   t.after(() => clearTimeout(timer));
   const started = Date.now();
   await assert.rejects(() =>
-    generateWithWaveSpeed({
+    generateWaveSpeedMedia({
       apiKey: 'test-key',
       model: 'wavespeed:test/model',
       modality: 'image',
@@ -46,7 +46,7 @@ test('generateWithWaveSpeed aborts promptly when caller signal fires during subm
   assert.ok(Date.now() - started < 5_000, 'should abort promptly on caller signal');
 });
 
-test('generateWithWaveSpeed still honors request timeout when a live caller signal is passed', async (t) => {
+test('generateWaveSpeedMedia still honors request timeout when a live caller signal is passed', async (t) => {
   const originalTimeout = AbortSignal.timeout;
   const timeouts: number[] = [];
   AbortSignal.timeout = ((ms: number) => {
@@ -59,7 +59,7 @@ test('generateWithWaveSpeed still honors request timeout when a live caller sign
   t.after(() => server.close());
   const controller = new AbortController();
   await assert.rejects(() =>
-    generateWithWaveSpeed({
+    generateWaveSpeedMedia({
       apiKey: 'test-key',
       model: 'wavespeed:test/model',
       modality: 'image',
@@ -72,7 +72,7 @@ test('generateWithWaveSpeed still honors request timeout when a live caller sign
   assert.equal(controller.signal.aborted, false);
 });
 
-test('generateWithWaveSpeed preserves poll timeout when a live caller signal is passed', async (t) => {
+test('generateWaveSpeedMedia preserves poll timeout when a live caller signal is passed', async (t) => {
   const originalTimeout = AbortSignal.timeout;
   const timeouts: number[] = [];
   AbortSignal.timeout = ((ms: number) => {
@@ -85,7 +85,7 @@ test('generateWithWaveSpeed preserves poll timeout when a live caller signal is 
   t.after(() => server.close());
   const controller = new AbortController();
   await assert.rejects(() =>
-    generateWithWaveSpeed({
+    generateWaveSpeedMedia({
       apiKey: 'test-key',
       model: 'wavespeed:test/model',
       modality: 'image',
@@ -99,7 +99,7 @@ test('generateWithWaveSpeed preserves poll timeout when a live caller signal is 
   assert.equal(controller.signal.aborted, false);
 });
 
-test('generateWithWaveSpeed succeeds normally with a live caller signal', async (t) => {
+test('generateWaveSpeedMedia succeeds normally with a live caller signal', async (t) => {
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({
@@ -111,7 +111,7 @@ test('generateWithWaveSpeed succeeds normally with a live caller signal', async 
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const addr = server.address() as { port: number };
   const controller = new AbortController();
-  const result = await generateWithWaveSpeed({
+  const result = await generateWaveSpeedMedia({
     apiKey: 'test-key',
     model: 'wavespeed:test/model',
     modality: 'image',
