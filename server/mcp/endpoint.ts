@@ -133,11 +133,17 @@ export function createVerificationFailureTracker() {
 
   return {
     record(
-      setup: { host: string; transport: 'stdio' | 'http'; endpoint: string; configFile?: string; updatedAt?: string },
+      setup: { host: string; transport: 'stdio' | 'http'; endpoint: string; configFile?: string; updatedAt?: string; launcherOnly?: boolean },
       verification: McpCheckResult | null,
     ) {
+      const existing = failures.get(setup.host);
+      if (setup.launcherOnly) {
+        if (verification?.ok && existing && matches(existing, setup)) {
+          failures.delete(setup.host);
+        }
+        return;
+      }
       if (!verification) {
-        const existing = failures.get(setup.host);
         if (existing && !matches(existing, setup)) failures.delete(setup.host);
         return;
       }

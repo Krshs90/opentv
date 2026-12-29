@@ -3309,7 +3309,7 @@ export async function createServer(
           : await probeStdio(result.transportConfig as any)
         : null;
       if (!result.dryRun) {
-        verificationFailures.record(result, verification);
+        verificationFailures.record({ ...result, launcherOnly: Boolean(body.launcherOnly) }, verification);
         if (!body.launcherOnly && verification?.ok !== false) {
           failedMcpHosts = failedMcpHosts.filter(host => host !== result.host);
         }
