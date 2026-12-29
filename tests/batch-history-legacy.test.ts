@@ -9,7 +9,7 @@ function take(id: string, createdAt: string, assetId: string, durationMs?: numbe
     createdAt,
     prompt: id,
     ...(durationMs !== undefined ? { durationMs } : {}),
-    outputAssets: [{ id: assetId, kind: 'image' as const, relativePath: `${assetId}.png`, mimeType: 'image/png' }],
+    outputAssets: [{ id: assetId, kind: 'image' as const, name: `${assetId}.png`, relativePath: `${assetId}.png`, mimeType: 'image/png', createdAt }],
   };
 }
 
