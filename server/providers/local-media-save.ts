@@ -2,7 +2,7 @@ import { constants, type Stats } from 'node:fs';
 import { access, chmod, readlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, writeFile } from '../projects/project-files.ts';
+import { copyFile, lstat, mkdir, mkdtemp, open, realpath, rm, stat as statDirectory, writeFile } from '../projects/project-files.ts';
 import { assertActiveLibrary } from '../projects/library-scope.ts';
 import { renameWithRetry } from '../rename-with-retry.ts';
 import type { MediaGenerationResult } from './store.ts';
@@ -66,8 +66,14 @@ async function resolveTarget(savedPath: string, keys?: Set<string>) {
     const file = path.join(dir, filename(current));
     const stat = await existing(file);
     if (!stat?.isSymbolicLink()) {
-      keys?.add(dir);
-      if (stat?.isFile() && stat.nlink > 1) keys?.add(`inode:${stat.dev}:${stat.ino}`);
+      if (keys) {
+        // Bind mounts can give one directory several distinct real paths.
+        const directory = await statDirectory(dir);
+        keys.add(dir);
+        keys.add(`dir:${directory.dev}:${directory.ino}`);
+        // Mounting a file directly also aliases it, even with a single link.
+        if (stat?.isFile()) keys.add(`inode:${stat.dev}:${stat.ino}`);
+      }
       return file;
     }
     if (links.has(file) || links.size >= 40) {
