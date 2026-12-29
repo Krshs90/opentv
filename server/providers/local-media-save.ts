@@ -56,6 +56,10 @@ function filename(file: string) {
   return name;
 }
 
+function inodeKey(file: Stats) {
+  return `inode:${file.dev}:${file.ino}`;
+}
+
 async function resolveTarget(savedPath: string, keys?: Set<string>) {
   // Let the filesystem traverse links before '..'. Normalizing first can select
   // an entirely different directory or silently drop a trailing separator.
@@ -72,7 +76,7 @@ async function resolveTarget(savedPath: string, keys?: Set<string>) {
         keys.add(dir);
         keys.add(`dir:${directory.dev}:${directory.ino}`);
         // Mounting a file directly also aliases it, even with a single link.
-        if (stat?.isFile()) keys.add(`inode:${stat.dev}:${stat.ino}`);
+        if (stat?.isFile()) keys.add(inodeKey(stat));
       }
       return file;
     }
@@ -217,7 +221,7 @@ function undoNewFile(file: Destination, next: string, staged: Stats) {
   });
 }
 
-async function publish(outputs: Destination[]) {
+async function publish(outputs: Destination[], reserved: ReadonlySet<string>) {
   const stages = new Map<string, string>();
   const identities = new Set<string>();
   const files = [];
@@ -244,7 +248,8 @@ async function publish(outputs: Destination[]) {
         if (!previous.isFile()) {
           throw Object.assign(new Error('Expected a file destination.'), { code: previous.isDirectory() ? 'EISDIR' : 'EINVAL' });
         }
-        const identity = previous.dev + ':' + previous.ino;
+        const identity = inodeKey(previous);
+        if (!reserved.has(identity)) throw new Error('The file destination changed during the save.');
         if (identities.has(identity)) throw new Error('Multiple outputs resolve to the same file.');
         identities.add(identity);
         await access(target, constants.R_OK | constants.W_OK);
@@ -318,23 +323,37 @@ export async function saveLocalMedia(result: MediaGenerationResult, target?: str
     const first = outputs[0].savedPath;
     filename(first);
     await mkdir(path.dirname(first), { recursive: true });
-    const keys = new Set<string>();
-    const destinations = await Promise.all(outputs.map(async ({ buffer, savedPath }) =>
-      ({ buffer, savedPath, target: await resolveTarget(savedPath, keys) })));
-    if (new Set(destinations.map(file => file.target)).size !== destinations.length) {
-      throw new Error('Multiple outputs resolve to the same file.');
+    async function resolveBatch() {
+      const keys = new Set<string>();
+      const destinations = await Promise.all(outputs.map(async ({ buffer, savedPath }) =>
+        ({ buffer, savedPath, target: await resolveTarget(savedPath, keys) })));
+      if (new Set(destinations.map(file => file.target)).size !== destinations.length) {
+        throw new Error('Multiple outputs resolve to the same file.');
+      }
+      return { keys, destinations };
     }
-    // Reserve all directories and shared inodes before waiting. Even batches
-    // visiting the same hard links in opposite orders cannot deadlock.
-    const previous = Array.from(keys, key => writes.get(key));
-    const gate = Promise.withResolvers<void>();
-    for (const key of keys) writes.set(key, gate.promise);
-    try {
-      await Promise.all(previous);
-      await publish(destinations);
-    } finally {
-      gate.resolve();
-      for (const key of keys) if (writes.get(key) === gate.promise) writes.delete(key);
+
+    let batch = await resolveBatch();
+    for (let attempt = 1; ; attempt++) {
+      const { keys, destinations } = batch;
+      // Join every queue together. Never wait for a new key while holding
+      // the old set: another batch may already be waiting for us.
+      const previous = Array.from(keys, key => writes.get(key));
+      const gate = Promise.withResolvers<void>();
+      for (const key of keys) writes.set(key, gate.promise);
+      try {
+        await Promise.all(previous);
+        batch = await resolveBatch();
+        if (keys.size === batch.keys.size && [...keys].every(key => batch.keys.has(key)) &&
+            destinations.every((file, i) => file.target === batch.destinations[i].target)) {
+          await publish(batch.destinations, keys);
+          break;
+        }
+        if (attempt >= 8) throw Object.assign(new Error('Media destinations kept changing.'), { code: 'EAGAIN' });
+      } finally {
+        gate.resolve();
+        for (const key of keys) if (writes.get(key) === gate.promise) writes.delete(key);
+      }
     }
     await cleanup?.();
     return { ...result, outputs };
