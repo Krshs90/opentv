@@ -8,7 +8,7 @@ function take(id: string) {
     id,
     createdAt: '2026-12-29T00:00:00.000Z',
     prompt: id,
-    outputAssets: [{ id: `asset-${id}`, kind: 'image' as const, relativePath: `${id}.png`, mimeType: 'image/png' }],
+    outputAssets: [{ id: `asset-${id}`, kind: 'image' as const, name: `${id}.png`, relativePath: `${id}.png`, mimeType: 'image/png', createdAt: '2026-12-29T00:00:00.000Z' }],
   };
 }
 
