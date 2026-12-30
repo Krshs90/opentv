@@ -33,11 +33,11 @@ test('batchHistory returns uncertain when metadata is missing on a legacy canvas
   const newer = take('t-new', '2026-12-02T00:00:00.000Z', 'a-new', 1000);
   const submittedAt = Date.parse('2026-12-01T00:00:00.000Z');
   // Missing lastJobId on node with anchor >= 0 must not assume 'current'.
-  assert.equal(batchHistory(imageNode([older, newer]), ['t-old'], submittedAt, 'job-old'), 'uncertain');
+  assert.equal(batchHistory(imageNode([newer, older]), ['t-old'], submittedAt, 'job-old'), 'uncertain');
   // Missing submittedAt must also return 'uncertain'.
-  assert.equal(batchHistory(imageNode([older, newer], 'job-new'), ['t-old'], undefined, 'job-old'), 'uncertain');
+  assert.equal(batchHistory(imageNode([newer, older], 'job-new'), ['t-old'], undefined, 'job-old'), 'uncertain');
   // Intact metadata showing the newer run followed the older batch still returns 'replaced'.
-  assert.equal(batchHistory(imageNode([older, newer], 'job-new'), ['t-old'], submittedAt, 'job-old'), 'replaced');
+  assert.equal(batchHistory(imageNode([newer, older], 'job-new'), ['t-old'], submittedAt, 'job-old'), 'replaced');
   // Intact matching jobId still returns 'current'.
-  assert.equal(batchHistory(imageNode([older, newer], 'job-old'), ['t-old'], submittedAt, 'job-old'), 'current');
+  assert.equal(batchHistory(imageNode([newer, older], 'job-old'), ['t-old'], submittedAt, 'job-old'), 'current');
 });
