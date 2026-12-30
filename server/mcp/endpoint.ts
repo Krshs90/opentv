@@ -138,7 +138,10 @@ export function createVerificationFailureTracker() {
     ) {
       const existing = failures.get(setup.host);
       if (setup.launcherOnly) {
-        if (verification?.ok && existing && matches(existing, setup)) {
+        // Launcher preparation preserves the installation but omits its config path.
+        if (verification?.ok && existing && matches(existing, {
+          ...setup, configFile: setup.configFile ?? existing.configFile,
+        })) {
           failures.delete(setup.host);
         }
         return;
