@@ -1722,6 +1722,9 @@ export class WorkflowExecutor {
     const take = keepOutput && saved ? { ...saved, outputAssets: saved.outputAssets?.slice(-1) } : order.take;
     await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
     await recordVideoOrder(this.store, projectId, { ...order, status: 'saved', take });
+    if (order.batch) {
+      await finishInterruptedBatch(await this.store.getProject(projectId), receipt, canvasId, nodeId);
+    }
     return { status: 'saved', canvas };
   }
 
