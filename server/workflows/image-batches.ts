@@ -18,6 +18,7 @@ type Attempt = {
   status: 'unsubmitted' | 'unknown' | 'submitted' | 'saved' | 'failed';
   endpoint?: string;
   requestFingerprint?: string;
+  inputFingerprint?: string;
   uploaded?: string[];
   firstSubmittedAt?: number;
   taskId?: string;
@@ -29,6 +30,7 @@ type Batch = Scope & {
   warnedFor?: string; jobId: string; operation?: string;
   operations?: string[];
   staleRecoveryTake?: string;
+  mismatchedRecovery?: true;
   expand?: ImageExpand;
 };
 
@@ -215,6 +217,7 @@ export class ImageBatch {
   private readonly file: string;
   private readonly node: CanvasNode;
   private readonly batch: Batch;
+  private readonly inputFingerprint: string;
   private receiptPending = false;
   readonly start: number;
   readonly historyOnly: boolean;
@@ -226,6 +229,7 @@ export class ImageBatch {
     if (!Number.isInteger(total) || total < 1 || total > 4) throw new Error('Invalid image count.');
     this.file = file;
     this.node = node;
+    this.inputFingerprint = inputFingerprint;
     const previous = reconcile(file, node, true);
     const last = previous?.batch;
     const pending = last?.items.find(unresolved);
@@ -259,6 +263,10 @@ export class ImageBatch {
       if (!lookup && this.missingPrior) {
         throw new Error('An earlier image is missing from the canvas. Check its version or change the prompt to start over.');
       }
+      if (!lookup && (last.mismatchedRecovery ||
+          last.items.some(i => i.index < next.index && i.inputFingerprint !== undefined && i.inputFingerprint !== inputFingerprint))) {
+        throw new Error('A recovered image does not match the current instructions. Keep the recovered images or change the prompt to start a new order.');
+      }
       // The pending receipt has one owner, but every caller that continued this batch must remain deduplicated.
       const operations = new Set(last.operations);
       if (last.operation) operations.add(last.operation);
@@ -267,8 +275,13 @@ export class ImageBatch {
       if (!lookup) {
         last.jobId = jobId;
         last.operation = operation;
+      } else if (!same) {
+        next.inputFingerprint = inputFingerprint;
+        last.mismatchedRecovery = true;
       }
-      last.staleRecoveryTake = lookup && (!same || this.missingPrior) ? 'take-' + next.key : undefined;
+      last.staleRecoveryTake = lookup && (!same || this.missingPrior)
+        ? 'take-' + next.key
+        : last.mismatchedRecovery ? last.staleRecoveryTake : undefined;
       return;
     }
     const id = randomUUID();
@@ -361,7 +374,14 @@ export class ImageBatch {
           return;
         }
         if (item.status !== 'unsubmitted') throw new Error('Image already submitted.');
-        persist({ endpoint, uploaded, requestFingerprint, firstSubmittedAt: Date.now(), status: 'unknown' });
+        persist({
+          endpoint,
+          uploaded,
+          requestFingerprint,
+          inputFingerprint: this.inputFingerprint,
+          firstSubmittedAt: Date.now(),
+          status: 'unknown',
+        });
       },
       accepted: (taskId: string) => {
         if (typeof taskId !== 'string' || !taskId.trim()) throw unknownImageOrder();
