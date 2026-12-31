@@ -11,12 +11,19 @@ import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
 function pauseNextProjectMetaWrite(t: Parameters<typeof createQuotaFixture>[0]) {
   let armed = false;
+  let shouldPause: ((data: unknown) => boolean) | undefined;
   let paused = Promise.withResolvers<void>();
   let release: (() => void) | undefined;
   const realWriteFile = fs.writeFile;
   const mock = t.mock.method(fs, 'writeFile', (async (file: unknown, ...rest: unknown[]) => {
-    if (armed && typeof file === 'string' && path.basename(file).startsWith('project.json.tmp-')) {
+    if (
+      armed &&
+      typeof file === 'string' &&
+      path.basename(file).startsWith('project.json.tmp-') &&
+      (!shouldPause || shouldPause(rest[0]))
+    ) {
       armed = false;
+      shouldPause = undefined;
       const gate = Promise.withResolvers<void>();
       release = () => gate.resolve();
       paused.resolve();
@@ -31,9 +38,10 @@ function pauseNextProjectMetaWrite(t: Parameters<typeof createQuotaFixture>[0]) 
     syncBuiltinESMExports();
   });
   return {
-    arm() {
+    arm(predicate?: (data: unknown) => boolean) {
       paused = Promise.withResolvers<void>();
       release = undefined;
+      shouldPause = predicate;
       armed = true;
     },
     get paused() { return paused.promise; },
@@ -95,7 +103,10 @@ test('concurrent Agent TurnGuard runWorkflow and manual runNode do not conflict 
 
   // Pause v3 right after canvas.json commits v3=queued and before project.json finishes.
   const canvasBeforeManual = await studio.store.getCanvas(project.id, canvas.id);
-  metaGate.arm();
+  metaGate.arm((data) => {
+    const text = typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : '';
+    return /"nodeId"\s*:\s*"v3"/.test(text);
+  });
   const manualPromise = studio.executor.runNode(project.id, canvas.id, 'v3', {
     expectedRevision: canvasBeforeManual.revision,
   });
