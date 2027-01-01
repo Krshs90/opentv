@@ -122,7 +122,7 @@ export async function recordVideoOrder(store: ProjectStore, projectId: string, o
         !['EBUSY', 'ELOCKED', 'EIO', 'EMFILE', 'EPERM'].includes(error?.code)) throw error;
     return save();
   });
-  if (order.batch && (order.supersededBy || (order.batch.replaces && order.taskId))) {
+  if (order.batch && (order.supersededBy || order.status === 'saved' || (order.batch.replaces && order.taskId))) {
     const receipt = new ExecutionReceipt(project.rootDir, order.canvasId, order.nodeId);
     await finishInterruptedBatch(project, receipt, order.canvasId, order.nodeId);
   }
