@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
@@ -11,7 +12,7 @@ import { createQuotaFixture } from './fixtures/opendesign-quota.ts';
 
 function pauseNextProjectMetaWrite(t: Parameters<typeof createQuotaFixture>[0]) {
   let armed = false;
-  let shouldPause: ((data: unknown) => boolean) | undefined;
+  let shouldPause: ((file: string) => boolean) | undefined;
   let paused = Promise.withResolvers<void>();
   let release: (() => void) | undefined;
   const realWriteFile = fs.writeFile;
@@ -20,7 +21,7 @@ function pauseNextProjectMetaWrite(t: Parameters<typeof createQuotaFixture>[0]) 
       armed &&
       typeof file === 'string' &&
       path.basename(file).startsWith('project.json.tmp-') &&
-      (!shouldPause || shouldPause(rest[0]))
+      (!shouldPause || shouldPause(file))
     ) {
       armed = false;
       shouldPause = undefined;
@@ -38,7 +39,7 @@ function pauseNextProjectMetaWrite(t: Parameters<typeof createQuotaFixture>[0]) 
     syncBuiltinESMExports();
   });
   return {
-    arm(predicate?: (data: unknown) => boolean) {
+    arm(predicate?: (file: string) => boolean) {
       paused = Promise.withResolvers<void>();
       release = undefined;
       shouldPause = predicate;
@@ -103,9 +104,14 @@ test('concurrent Agent TurnGuard runWorkflow and manual runNode do not conflict 
 
   // Pause v3 right after canvas.json commits v3=queued and before project.json finishes.
   const canvasBeforeManual = await studio.store.getCanvas(project.id, canvas.id);
-  metaGate.arm((data) => {
-    const text = typeof data === 'string' ? data : Buffer.isBuffer(data) ? data.toString('utf8') : '';
-    return /"nodeId"\s*:\s*"v3"/.test(text);
+  metaGate.arm((file) => {
+    try {
+      const canvasPath = path.join(path.dirname(file), 'canvases', `${canvas.id}.canvas.json`);
+      const doc = JSON.parse(readFileSync(canvasPath, 'utf8')) as CanvasDocument;
+      return doc.nodes.find((n) => n.id === 'v3')?.data.status === 'queued';
+    } catch {
+      return false;
+    }
   });
   const manualPromise = studio.executor.runNode(project.id, canvas.id, 'v3', {
     expectedRevision: canvasBeforeManual.revision,
