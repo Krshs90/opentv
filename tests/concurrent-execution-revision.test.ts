@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import path from 'node:path';
@@ -105,13 +105,10 @@ test('concurrent Agent TurnGuard runWorkflow and manual runNode do not conflict 
   // Pause v3 right after canvas.json commits v3=queued and before project.json finishes.
   const canvasBeforeManual = await studio.store.getCanvas(project.id, canvas.id);
   metaGate.arm((file) => {
-    try {
-      const canvasPath = path.join(path.dirname(file), 'canvases', `${canvas.id}.canvas.json`);
-      const doc = JSON.parse(readFileSync(canvasPath, 'utf8')) as CanvasDocument;
-      return doc.nodes.find((n) => n.id === 'v3')?.data.status === 'queued';
-    } catch {
-      return false;
-    }
+    const canvasPath = path.join(path.dirname(file), 'canvases', `${canvas.id}.canvas.json`);
+    if (!existsSync(canvasPath)) return false;
+    const doc = JSON.parse(readFileSync(canvasPath, 'utf8')) as CanvasDocument;
+    return doc.nodes.find((n) => n.id === 'v3')?.data.status === 'queued';
   });
   const manualPromise = studio.executor.runNode(project.id, canvas.id, 'v3', {
     expectedRevision: canvasBeforeManual.revision,
