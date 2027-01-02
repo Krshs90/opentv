@@ -2842,6 +2842,17 @@ export async function generateOpenDesignImage(opts: import('./image-request.ts')
     ...buildOpenDesignWorkspaceHeaders(auth.workspaceId),
   };
 
+  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
+  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
+  const payloadFor = (uploadedAssetIds: string[]) => buildOpenDesignImagePayload({
+    modelId,
+    prompt: opts.prompt,
+    aspectRatio: opts.aspectRatio,
+    resolution: opts.resolution,
+    background: opts.background,
+    uploadedAssetIds,
+  }, modelDesc);
+  opts.batchItem?.verifyLegacy?.(ids => JSON.stringify(payloadFor(ids)));
   const uploaded = opts.batchItem?.uploaded ?? (opts.referenceImages?.length
     ? await Promise.all(
         opts.referenceImages.map((r, idx) =>
@@ -2851,19 +2862,7 @@ export async function generateOpenDesignImage(opts: import('./image-request.ts')
     : []);
 
   const endpoint = uploaded.length > 0 ? '/api/v1/media/images/edits' : '/api/v1/media/images/generations';
-  const catalog = await listOpenDesignMediaModels(false, scopeOpts).catch(() => []);
-  const modelDesc = catalog.find((m) => m.id === `opendesign:${modelId}`);
-  const payload = buildOpenDesignImagePayload(
-    {
-      modelId,
-      prompt: opts.prompt,
-      aspectRatio: opts.aspectRatio,
-      resolution: opts.resolution,
-      background: opts.background,
-      uploadedAssetIds: uploaded,
-    },
-    modelDesc,
-  );
+  const payload = payloadFor(uploaded);
 
   currentGeneration()?.move('submit');
   const { submitImageWithRecovery } = await import('./media-recovery.ts');

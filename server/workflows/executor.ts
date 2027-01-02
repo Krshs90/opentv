@@ -1945,7 +1945,9 @@ export class WorkflowExecutor {
     const account = images && (!!pending || await images.accountImage(this.providers, effectiveNode,
       requiredProviderId, options.signal, validationContext).catch(preflightFailure));
     const imageFingerprint = account && reviewInputs ? reviewFingerprint(reviewInputs) : '';
-    const changedImage = !!pending && pending.inputFingerprint !== imageFingerprint;
+    const storyboard = account && images ? images.storyboardFingerprint(canvas, effectiveNode) : undefined;
+    const changedImage = !!pending && (pending.inputFingerprint !== imageFingerprint ||
+      (pending.storyboardFingerprint !== undefined && pending.storyboardFingerprint !== storyboard));
     let imageInputs = !pending && !accepted && (effectiveNode.type === 'video' || effectiveNode.type === 'image')
       ? imageInputSnapshot(canvas, effectiveNode, project.entities, reviewInputs?.imageDigest) : undefined;
     let rejectedImage = targetNode.data.rejectedImage;
@@ -2152,7 +2154,7 @@ export class WorkflowExecutor {
         if (account) {
           if (guarded && !pending) await images.settleImageReceipt(file, current, receipt);
           batch = new images.ImageBatch(file, current, requestedCount, imageFingerprint,
-            manualMedia, jobId, guarded ? receipt.completionDigest : undefined, pending, choice?.action === 'all');
+            manualMedia, jobId, guarded ? receipt.completionDigest : undefined, pending, choice?.action === 'all', storyboard);
           if (!pending) batch.rememberExpand(validationContext.expandInput?.expand);
           else validationContext.expandInput = await submittedExpand(this.store, project.id, pending.expand, options.canAccessProject);
         } else if ((choice && choice.action !== 'all') || images.imageState(project.rootDir, canvas.id, current)?.unknown) {
@@ -2352,10 +2354,7 @@ export class WorkflowExecutor {
           updatePatch.scriptShots = parsed.shots;
         }
       } else if (effectiveNode.type === 'image') {
-        const imageMode = normalizeImageMode(
-          effectiveNode.data.mode,
-          effectiveNode.data.model,
-        );
+        const imageMode = normalizeImageMode(effectiveNode.data.mode, effectiveNode.data.model);
         const requestedModel = effectiveNode.data.model?.trim() || undefined;
         usedModel = requestedModel;
         const aspectRatio = validationContext.aspectRatio;

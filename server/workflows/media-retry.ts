@@ -3,12 +3,13 @@ import { batchHistory } from './batch-history.ts';
 import { digest } from './media-guard.ts';
 import { MediaNodeBusyError } from '../providers/errors.ts';
 import { NodeValidationError } from '../../shared/node-validation.ts';
+import { upstreamTextParts } from '../../shared/canvas-inputs.ts';
 import type { MediaChoice, MediaRetry } from '../../shared/media-retry.ts';
 import type { AssetRef, CanvasDocument, CanvasNode, ProjectMetadata, VideoOrder } from '../../shared/types.ts';
 import { VIDEO_REPLAY_WINDOW_MS } from '../../shared/video-order-inputs.ts';
 import type { ProjectAccess } from '../projects/source-access.ts';
 import type { ProjectStore } from '../projects/store.ts';
-import { chargedImage, imageLedger, reconcile, unresolved } from './image-batches.ts';
+import { chargedImage, imageLedger, mismatchedRecovery, reconcile, unresolved } from './image-batches.ts';
 import { captureRunInputs, fingerprint } from './run-review.ts';
 import { deliveryOrder } from './video-orders.ts';
 
@@ -26,12 +27,24 @@ type Snapshot = Owner & {
   saved: number;
   blocked?: boolean;
   restartOnly?: boolean;
+  mismatchedRecovery?: boolean;
+  storyboardFingerprint?: string;
   charged?: boolean;
   pending?: { taskId?: string; firstSubmittedAt?: number };
   video?: VideoOrder;
   retire?: (job: string) => void;
 };
 const sameOwner = (a: Owner, b?: Owner) => !!a.accountHash && a.accountHash === b?.accountHash && a.workspaceId === b.workspaceId;
+
+// A manual script can forward text or render shots without changing its own prompt or output.
+export function storyboardFingerprint(canvas: CanvasDocument, node: CanvasNode) {
+  if (node.type !== 'image') return;
+  const sources = new Set(canvas.edges.filter(edge => edge.target === node.id).map(edge => edge.source));
+  const entries = canvas.nodes.filter(source => sources.has(source.id)).map(source => ({ source }));
+  if (entries.some(({ source }) => source.type === 'script')) {
+    return digest(JSON.stringify(upstreamTextParts(entries, undefined, node.type, canvas)));
+  }
+}
 
 // A refused single item normally retries in place. Changing channels needs an
 // explicit replacement too, so switching back cannot resume the old attempt.
@@ -54,6 +67,7 @@ function imageSnapshot(project: ProjectMetadata, canvasId: string, node: CanvasN
   return {
     ...batch, retire, charged, records: items, saved, pending: pending[0], prior: [],
     restartOnly: image.blocked,
+    mismatchedRecovery: mismatchedRecovery(batch),
     blocked: (image.blocked && pending.length > 0) || pending.length > 1 || items.length !== total || items.some((item, i) =>
       item.index !== i || (item.status === 'saved' ? i >= saved : !['failed', 'unknown', 'submitted', 'unsubmitted'].includes(item.status)) ||
       (pending.length && i === saved && item !== pending[0])),
@@ -151,7 +165,8 @@ export async function mediaRetry(store: ProjectStore, projectId: string, canvasI
   });
   const key = inputs && fingerprint(inputs);
   const total = Math.max(1, Math.min(4, Math.round(node.data.batchCount ?? 1)));
-  const same = snapshot.total === total && key === snapshot.inputFingerprint;
+  const same = !snapshot.mismatchedRecovery && snapshot.total === total && key === snapshot.inputFingerprint &&
+    (!snapshot.storyboardFingerprint || snapshot.storyboardFingerprint === storyboardFingerprint(canvas, node));
   const { pending, saved, prior, video, retire } = snapshot;
   const age = Date.now() - (pending?.firstSubmittedAt ?? NaN);
   let state: MediaRetry['state'] = 'check';
