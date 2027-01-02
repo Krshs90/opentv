@@ -32,7 +32,7 @@ import { captureEnding, filmSequence, noteEnding, priorState, productionSequence
 import type { TakeReviewer } from '../remake/take-observer.ts';
 import { reviewKeyframes, type FrameReview } from '../remake/keyframe-review.ts';
 import { ExecutionReceipt, ExecutionRevision, isGuarded, type ExecutionOptions } from './execution-guard.ts';
-import { clearFailedVideoReceipt, finishInterruptedBatch } from './receipt-protection.ts';
+import { clearFailedVideoReceipt, finishInterruptedBatch, finishRecoveredBatch } from './receipt-protection.ts';
 import { MediaNodeBusyError, MissingProviderCredentialsError, pendingVideoStopsQueue, VideoPendingError } from '../providers/errors.ts';
 import { videoConfirmation, deliveryOrder, editReplacement, isVideoEditOrder, outstandingVideoOrder, recoveringJobId, restoreOnlyVideoOrder, videoOrderInputKey, videoOrderInputsChanged } from './video-orders.ts';
 import { consumedMediaItems } from './consumed-media.ts';
@@ -1037,9 +1037,14 @@ export class WorkflowExecutor {
   }
 
   private async collectUpstreamInputs(
-    project: ProjectMetadata, canvas: CanvasDocument, node: CanvasNode,
-    plannedUpstreamNodeIds?: ReadonlySet<string>, canAccessProject?: ProjectAccess,
-    signal?: AbortSignal, model?: ModelDescriptor, branch?: BranchPreflight, keepClipAudioOverride?: boolean, fpsOverride?: number,
+    project: ProjectMetadata,
+    canvas: CanvasDocument,
+    node: CanvasNode,
+    plannedUpstreamNodeIds?: ReadonlySet<string>,
+    canAccessProject?: ProjectAccess,
+    signal?: AbortSignal,
+    model?: ModelDescriptor,
+    branch?: BranchPreflight,
   ): Promise<{
     promptParts: string[];
     shots: EditorShot[];
@@ -1365,7 +1370,13 @@ export class WorkflowExecutor {
       if (shot.audioNodeId && index < clipsForTiming.length) audioNodeIdToClipIndex.set(shot.audioNodeId, index);
     });
 
-    const rawAudioTracks: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; startSec?: number; clipIndex?: number; volume?: number }> = [];
+    const rawAudioTracks: Array<{
+      path: string;
+      role?: 'voiceover' | 'bgm' | 'sfx';
+      startSec?: number;
+      clipIndex?: number;
+      volume?: number;
+    }> = [];
     const missingAudios: MediaInputCheckItem[] = [];
     for (const entry of audioAssets) {
       const displayLabel = entry.ref.name?.trim() || path.basename(entry.ref.relativePath);
@@ -1417,7 +1428,10 @@ export class WorkflowExecutor {
 
     const alignedAudioTracks =
       rawAudioTracks.length > 0 && !plannedUpstreamNodeIds && canonicalizeVideoMode(node.data.mode) !== 'reference-to-video'
-        ? await ffmpegMedia.alignSequentialAudioTracks(clipsForTiming, rawAudioTracks, signal, { keepClipAudio: keepClipAudioOverride ?? node.data.keepClipAudio, fps: fpsOverride ?? node.data.fps })
+        ? await ffmpegMedia.alignSequentialAudioTracks(
+            clipsForTiming,
+            rawAudioTracks,
+          )
         : rawAudioTracks;
     const audioTracks = [...alignedAudioTracks, ...plannedAudioTracks];
 
@@ -1456,19 +1470,28 @@ export class WorkflowExecutor {
   }
 
   async resolveEditorStitchInputs(
-    project: ProjectMetadata, canvas: CanvasDocument, editorNodeId: string,
-    signal?: AbortSignal, canAccessProject?: ProjectAccess, keepClipAudioOverride?: boolean, fpsOverride?: number,
+    project: ProjectMetadata,
+    canvas: CanvasDocument,
+    editorNodeId: string,
+    signal?: AbortSignal,
+    canAccessProject?: ProjectAccess,
   ): Promise<{
     editorNode: CanvasNode;
     clips: Array<{ path: string; durationSec?: number }>;
-    audioTracks: Array<{ path: string; role?: 'voiceover' | 'bgm' | 'sfx'; startSec?: number; clipIndex?: number; volume?: number }>;
+    audioTracks: Array<{
+      path: string;
+      role?: 'voiceover' | 'bgm' | 'sfx';
+      startSec?: number;
+      clipIndex?: number;
+      volume?: number;
+    }>;
     shots: EditorShot[];
   }> {
     const editorNode = canvas.nodes.find((n) => n.id === editorNodeId);
     if (!editorNode) {
       throw new NodeValidationError(`Node not found: ${editorNodeId}`);
     }
-    const upstream = await this.collectUpstreamInputs(project, canvas, editorNode, undefined, canAccessProject, signal, undefined, undefined, keepClipAudioOverride, fpsOverride);
+    const upstream = await this.collectUpstreamInputs(project, canvas, editorNode, undefined, canAccessProject, signal);
     if (upstream.unreadyUpstreamVideoNodes.length > 0) {
       const labels = upstream.unreadyUpstreamVideoNodes.map((u) => `「${u.label}」`).join('、');
       throw new NodeValidationError(
@@ -1651,7 +1674,7 @@ export class WorkflowExecutor {
         const latest = await this.store.getProject(projectId);
         const current = latest.videoOrders?.find(o => o.id === order.id);
         if (!current || current.status === 'failed' || (current.status === 'saved' && !current.batch?.awaitingDelivery)) {
-          if (current?.batch) await finishInterruptedBatch(latest, receipt, canvasId, nodeId);
+          if (current?.batch) await finishRecoveredBatch(latest, receipt, current);
           return { status: current?.status };
         }
         return await this.restoreVideoOrder(latest, current, new ExecutionRevision(), canAccessProject);
@@ -1697,8 +1720,8 @@ export class WorkflowExecutor {
     const saved = deliveredVideoTake(canvas, order, this.store.mediaBatches);
     const keepOutput = order.batch || (this.store.mediaBatches && order.compatible?.protocol === 'sync-lipsync');
     const take = keepOutput && saved ? { ...saved, outputAssets: saved.outputAssets?.slice(-1) } : order.take;
-    await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
-    await recordVideoOrder(this.store, projectId, { ...order, status: 'saved', take });
+    if (!order.batch) await receipt.finishRecovered(order.jobId ?? order.id, order.completionDigest);
+    await recordVideoOrder(this.store, projectId, { ...order, status: 'saved', take }, receipt);
     return { status: 'saved', canvas };
   }
 
@@ -2775,9 +2798,10 @@ export class WorkflowExecutor {
 
         const adaptation = effectiveNode.id === 'adapt-editor';
         const sourceProbes = new Map<string, MediaProbeResult>();
-        const subtitlesSrt = upstream.shots.length > 0
-          ? await buildEditorSrt(upstream.shots, clips, controller.signal, sourceProbes, { keepClipAudio: effectiveNode.data.keepClipAudio ?? true, fps: settings.fps })
-          : undefined;
+        const subtitlesSrt =
+          upstream.shots.length > 0
+            ? await buildEditorSrt(upstream.shots, clips, controller.signal, sourceProbes)
+            : undefined;
 
         const stitched = await ffmpegMedia.stitchClips({
           signal: controller.signal,
